@@ -6,7 +6,7 @@
 
 ## Delivery flow
 
-![EasyShop DevSecOps and GitOps delivery flow](docs/images/easyshop-delivery-flow.png)
+![Animated EasyShop DevSecOps and GitOps delivery flow](docs/images/easyshop-delivery-flow.gif)
 
 The CI job also runs Jest unit tests. A successful CI build triggers the CD job, which updates the image tag in `k8s/` and pushes the change to GitHub for ArgoCD to deploy.
 
