@@ -1,0 +1,75 @@
+# Zero-trust networking: everything is denied unless allowed below.
+# NOTE: enforced only when the cluster CNI supports NetworkPolicy (Calico/Cilium/EKS with the policy add-on).
+# Docker Desktop's default network may ignore them; they are still correct for real clusters.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: default-deny-ingress, namespace: easyshop }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+# Public entry points: the shop UI and the monitoring UIs
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: allow-public-uis, namespace: easyshop }
+spec:
+  podSelector:
+    matchExpressions:
+      - { key: app, operator: In, values: [frontend, grafana, prometheus, alertmanager] }
+  policyTypes: [Ingress]
+  ingress:
+    - {}
+---
+# Only the gateway can call the APIs; orders may call products; Prometheus scrapes all three
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: allow-api-traffic, namespace: easyshop }
+spec:
+  podSelector:
+    matchExpressions:
+      - { key: app, operator: In, values: [auth, products, orders] }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: { matchLabels: { app: frontend } }
+        - podSelector: { matchLabels: { app: orders } }
+        - podSelector: { matchLabels: { app: prometheus } }
+---
+# Only the services, the exporter and the backup job can reach MongoDB
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: allow-mongo, namespace: easyshop }
+spec:
+  podSelector: { matchLabels: { app: mongo } }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - { key: app, operator: In, values: [auth, products, orders, mongo-exporter, mongo-backup] }
+---
+# Only products and the exporter can reach Redis
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: allow-redis, namespace: easyshop }
+spec:
+  podSelector: { matchLabels: { app: redis } }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - { key: app, operator: In, values: [products, redis-exporter] }
+---
+# Exporters are scraped by Prometheus only
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: allow-exporters, namespace: easyshop }
+spec:
+  podSelector:
+    matchExpressions:
+      - { key: app, operator: In, values: [redis-exporter, mongo-exporter] }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: { matchLabels: { app: prometheus } }

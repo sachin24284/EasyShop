@@ -1,0 +1,63 @@
+// EasyShop CD pipeline: update the image version in GitHub; ArgoCD then deploys it to Kubernetes.
+pipeline {
+  agent any
+  options { timestamps(); disableConcurrentBuilds() }
+
+  parameters {
+    string(name: 'IMAGE_TAG', defaultValue: '', description: 'Docker image tag built by the CI job')
+  }
+
+  environment {
+    DOCKER_USER = 'sachin24284'
+    REPO_URL    = 'https://github.com/sachin24284/EasyShop.git'
+    NOTIFY      = 'sachinbarkade01@gmail.com'
+  }
+
+  stages {
+    stage('Validate parameters') {
+      steps {
+        script { if (!params.IMAGE_TAG?.trim()) { error('IMAGE_TAG must be provided.') } }
+      }
+    }
+
+    stage('Git: checkout') {
+      steps { cleanWs(); git url: env.REPO_URL, branch: 'main' }
+    }
+
+    stage('Update Kubernetes manifests') {
+      steps {
+        sh '''
+          sed -i "s|\\(image: $DOCKER_USER/easyshop-[a-z]*\\):.*|\\1:$IMAGE_TAG|" k8s/20-auth.yaml k8s/21-products.yaml k8s/22-orders.yaml k8s/23-frontend.yaml
+          grep -H "image:" k8s/2*.yaml
+        '''
+      }
+    }
+
+    stage('Git: commit and push') {
+      steps {
+        withCredentials([gitUsernamePassword(credentialsId: 'github-cred', gitToolName: 'Default')]) {
+          sh '''
+            git config user.email "$NOTIFY"
+            git config user.name "jenkins"
+            git add k8s
+            git commit -m "ci: deploy image tag $IMAGE_TAG [skip ci]" || echo "nothing to commit"
+            git push $REPO_URL main
+          '''
+        }
+      }
+    }
+  }
+
+  post {
+    success {
+      mail to: env.NOTIFY, from: env.NOTIFY,
+        subject: "EasyShop deployed (tag ${params.IMAGE_TAG}) - SUCCESS",
+        body: "Project: ${env.JOB_NAME}\nBuild: #${env.BUILD_NUMBER}\nImage tag: ${params.IMAGE_TAG}\nArgoCD will sync the new version to Kubernetes.\nURL: ${env.BUILD_URL}\n"
+    }
+    failure {
+      mail to: env.NOTIFY, from: env.NOTIFY,
+        subject: "EasyShop CD #${env.BUILD_NUMBER} FAILED",
+        body: "Project: ${env.JOB_NAME}\nBuild: #${env.BUILD_NUMBER}\nURL: ${env.BUILD_URL}\n"
+    }
+  }
+}

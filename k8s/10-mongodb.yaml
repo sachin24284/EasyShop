@@ -1,0 +1,83 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mongo
+  namespace: easyshop
+spec:
+  serviceName: mongo
+  replicas: 1
+  selector: { matchLabels: { app: mongo } }
+  template:
+    metadata: { labels: { app: mongo } }
+    spec:
+      containers:
+        - name: mongo
+          image: mongo:7
+          ports: [{ containerPort: 27017 }]
+          env:
+            - name: MONGO_INITDB_ROOT_USERNAME
+              valueFrom: { secretKeyRef: { name: easyshop-secrets, key: MONGO_USER } }
+            - name: MONGO_INITDB_ROOT_PASSWORD
+              valueFrom: { secretKeyRef: { name: easyshop-secrets, key: MONGO_PASSWORD } }
+          volumeMounts: [{ name: data, mountPath: /data/db }]
+          readinessProbe:
+            exec: { command: ["mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"] }
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources: { requests: { cpu: 100m, memory: 256Mi }, limits: { memory: 768Mi } }
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources: { requests: { storage: 2Gi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: mongo, namespace: easyshop }
+spec:
+  selector: { app: mongo }
+  ports: [{ port: 27017, targetPort: 27017 }]
+---
+# Nightly backup (02:00) to its own volume, keeps 7 days.
+# Restore example:  mongorestore --uri="mongodb://USER:PASS@mongo:27017/?authSource=admin" --gzip --archive=/backup/<file>
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: mongo-backup, namespace: easyshop }
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources: { requests: { storage: 2Gi } }
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: { name: mongo-backup, namespace: easyshop }
+spec:
+  schedule: "0 2 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata: { labels: { app: mongo-backup } }
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: backup
+              image: mongo:7
+              env:
+                - name: MONGO_USER
+                  valueFrom: { secretKeyRef: { name: easyshop-secrets, key: MONGO_USER } }
+                - name: MONGO_PASSWORD
+                  valueFrom: { secretKeyRef: { name: easyshop-secrets, key: MONGO_PASSWORD } }
+              command: ["/bin/sh", "-c"]
+              args:
+                - >
+                  mongodump --uri="mongodb://$(MONGO_USER):$(MONGO_PASSWORD)@mongo:27017/?authSource=admin"
+                  --gzip --archive=/backup/easyshop-$(date +%Y%m%d-%H%M%S).gz &&
+                  find /backup -name 'easyshop-*.gz' -mtime +7 -delete &&
+                  ls -lh /backup
+              volumeMounts: [{ name: backup, mountPath: /backup }]
+              resources: { requests: { cpu: 50m, memory: 64Mi }, limits: { memory: 256Mi } }
+          volumes:
+            - { name: backup, persistentVolumeClaim: { claimName: mongo-backup } }

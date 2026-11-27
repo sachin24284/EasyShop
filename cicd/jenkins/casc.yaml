@@ -1,0 +1,69 @@
+# Jenkins Configuration as Code: credentials, email and both pipeline jobs are created automatically.
+# Values come from cicd/.env (see cicd/.env.example).
+jenkins:
+  systemMessage: "EasyShop CI/CD"
+  numExecutors: 2
+  securityRealm:
+    local:
+      allowsSignup: false
+      users:
+        - id: "admin"
+          password: "${JENKINS_ADMIN_PASSWORD:-admin}"
+  authorizationStrategy:
+    loggedInUsersCanDoAnything:
+      allowAnonymousRead: false
+
+credentials:
+  system:
+    domainCredentials:
+      - credentials:
+          - usernamePassword:
+              scope: GLOBAL
+              id: "dockerhub-cred"
+              username: "${DOCKERHUB_USER:-sachin24284}"
+              password: "${DOCKERHUB_TOKEN:-unset}"
+          - usernamePassword:
+              scope: GLOBAL
+              id: "github-cred"
+              username: "${GITHUB_USER:-sachin24284}"
+              password: "${GITHUB_PAT:-unset}"
+          - string:
+              scope: GLOBAL
+              id: "sonar-token"
+              secret: "${SONAR_TOKEN:-unset}"
+
+unclassified:
+  location:
+    url: "http://localhost:8081/"
+    adminAddress: "sachinbarkade01@gmail.com"
+  mailer:
+    smtpHost: "smtp.gmail.com"
+    smtpPort: "465"
+    useSsl: true
+    charset: "UTF-8"
+    smtpAuthentication:
+      username: "sachinbarkade01@gmail.com"
+      password: "${GMAIL_APP_PASSWORD:-unset}"
+
+jobs:
+  - script: >
+      pipelineJob('EasyShop-CI') {
+        description('CI: OWASP, SonarQube, Trivy, Docker build and push, then triggers EasyShop-CD')
+        triggers { scm('H/2 * * * *') }
+        definition {
+          cpsScm {
+            scm { git { remote { url('https://github.com/sachin24284/EasyShop.git') }; branch('*/main') } }
+            scriptPath('Jenkinsfile')
+          }
+        }
+      }
+  - script: >
+      pipelineJob('EasyShop-CD') {
+        description('CD: updates the image tag in GitHub so ArgoCD can deploy it')
+        definition {
+          cpsScm {
+            scm { git { remote { url('https://github.com/sachin24284/EasyShop.git') }; branch('*/main') } }
+            scriptPath('GitOps/Jenkinsfile')
+          }
+        }
+      }

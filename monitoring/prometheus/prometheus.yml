@@ -1,0 +1,32 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+# Service names are identical in Docker Compose and in the Kubernetes namespace,
+# so the same file works for both.
+scrape_configs:
+  - job_name: prometheus
+    static_configs: [{ targets: ["localhost:9090"] }]
+
+  - job_name: auth
+    static_configs: [{ targets: ["auth:4001"] }]
+
+  - job_name: products
+    static_configs: [{ targets: ["products:4002"] }]
+
+  - job_name: orders
+    static_configs: [{ targets: ["orders:4003"] }]
+
+  - job_name: redis
+    static_configs: [{ targets: ["redis-exporter:9121"] }]
+
+  - job_name: mongodb
+    static_configs: [{ targets: ["mongo-exporter:9216"] }]

@@ -1,0 +1,28 @@
+name: easyshop-cicd
+
+services:
+  jenkins:
+    build: ./jenkins
+    user: root
+    ports: ["8081:8080"]
+    env_file: .env
+    volumes:
+      - jenkins-home:/var/jenkins_home
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on: [sonarqube]
+
+  sonarqube:
+    image: sonarqube:10.6-community
+    ports: ["9000:9000"]
+    environment:
+      SONAR_ES_BOOTSTRAP_CHECKS_DISABLE: "true"
+    volumes:
+      - sonar-data:/opt/sonarqube/data
+      - sonar-extensions:/opt/sonarqube/extensions
+      - sonar-logs:/opt/sonarqube/logs
+
+volumes:
+  jenkins-home:
+  sonar-data:
+  sonar-extensions:
+  sonar-logs:

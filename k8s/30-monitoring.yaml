@@ -1,0 +1,150 @@
+# Prometheus, Alertmanager, Grafana and exporters.
+# The ConfigMaps (prometheus-config, alertmanager-config, grafana-*) are created from the
+# files in ../monitoring by deploy.ps1, so there is a single source of truth.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: prometheus, namespace: easyshop }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: prometheus } }
+  template:
+    metadata: { labels: { app: prometheus } }
+    spec:
+      containers:
+        - name: prometheus
+          image: prom/prometheus:v2.53.0
+          args: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=7d"]
+          ports: [{ containerPort: 9090 }]
+          volumeMounts:
+            - { name: config, mountPath: /etc/prometheus }
+            - { name: data, mountPath: /prometheus }
+          readinessProbe: { httpGet: { path: /-/ready, port: 9090 } }
+          resources: { requests: { cpu: 100m, memory: 256Mi }, limits: { memory: 768Mi } }
+      volumes:
+        - { name: config, configMap: { name: prometheus-config } }
+        - { name: data, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: prometheus, namespace: easyshop }
+spec:
+  type: NodePort
+  selector: { app: prometheus }
+  ports: [{ port: 9090, targetPort: 9090, nodePort: 30090 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: alertmanager, namespace: easyshop }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: alertmanager } }
+  template:
+    metadata: { labels: { app: alertmanager } }
+    spec:
+      containers:
+        - name: alertmanager
+          image: prom/alertmanager:v0.27.0
+          args: ["--config.file=/etc/alertmanager/alertmanager.yml"]
+          ports: [{ containerPort: 9093 }]
+          volumeMounts: [{ name: config, mountPath: /etc/alertmanager }]
+          resources: { requests: { cpu: 20m, memory: 32Mi }, limits: { memory: 128Mi } }
+      volumes:
+        - { name: config, configMap: { name: alertmanager-config } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: alertmanager, namespace: easyshop }
+spec:
+  type: NodePort
+  selector: { app: alertmanager }
+  ports: [{ port: 9093, targetPort: 9093, nodePort: 30093 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: grafana, namespace: easyshop }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: grafana } }
+  template:
+    metadata: { labels: { app: grafana } }
+    spec:
+      containers:
+        - name: grafana
+          image: grafana/grafana:11.1.0
+          ports: [{ containerPort: 3000 }]
+          env:
+            - { name: GF_SECURITY_ADMIN_USER, value: admin }
+            - name: GF_SECURITY_ADMIN_PASSWORD
+              valueFrom: { secretKeyRef: { name: easyshop-secrets, key: GRAFANA_PASSWORD } }
+          volumeMounts:
+            - { name: datasources, mountPath: /etc/grafana/provisioning/datasources }
+            - { name: provider, mountPath: /etc/grafana/provisioning/dashboards }
+            - { name: dashboards, mountPath: /var/lib/grafana/dashboards }
+          readinessProbe: { httpGet: { path: /api/health, port: 3000 } }
+          resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { memory: 384Mi } }
+      volumes:
+        - { name: datasources, configMap: { name: grafana-datasources } }
+        - { name: provider, configMap: { name: grafana-dashboard-provider } }
+        - { name: dashboards, configMap: { name: grafana-dashboards } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: grafana, namespace: easyshop }
+spec:
+  type: NodePort
+  selector: { app: grafana }
+  ports: [{ port: 3000, targetPort: 3000, nodePort: 30300 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: redis-exporter, namespace: easyshop }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: redis-exporter } }
+  template:
+    metadata: { labels: { app: redis-exporter } }
+    spec:
+      containers:
+        - name: redis-exporter
+          image: oliver006/redis_exporter:v1.62.0
+          env:
+            - { name: REDIS_ADDR, value: "redis://redis:6379" }
+            - name: REDIS_PASSWORD
+              valueFrom: { secretKeyRef: { name: easyshop-secrets, key: REDIS_PASSWORD } }
+          ports: [{ containerPort: 9121 }]
+          resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 64Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: redis-exporter, namespace: easyshop }
+spec:
+  selector: { app: redis-exporter }
+  ports: [{ port: 9121, targetPort: 9121 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: mongo-exporter, namespace: easyshop }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: mongo-exporter } }
+  template:
+    metadata: { labels: { app: mongo-exporter } }
+    spec:
+      containers:
+        - name: mongo-exporter
+          image: percona/mongodb_exporter:0.40.0
+          env:
+            - name: MONGO_USER
+              valueFrom: { secretKeyRef: { name: easyshop-secrets, key: MONGO_USER } }
+            - name: MONGO_PASSWORD
+              valueFrom: { secretKeyRef: { name: easyshop-secrets, key: MONGO_PASSWORD } }
+          args: ["--mongodb.uri=mongodb://$(MONGO_USER):$(MONGO_PASSWORD)@mongo:27017/admin", "--compatible-mode", "--collect-all"]
+          ports: [{ containerPort: 9216 }]
+          resources: { requests: { cpu: 10m, memory: 32Mi }, limits: { memory: 128Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: mongo-exporter, namespace: easyshop }
+spec:
+  selector: { app: mongo-exporter }
+  ports: [{ port: 9216, targetPort: 9216 }]

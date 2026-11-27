@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>EasyShop</title>
+<style>
+  :root { --bg:#f6f7fb; --card:#fff; --ink:#1b1f2a; --muted:#6b7280; --brand:#4f46e5; --ok:#059669; --bad:#dc2626; --line:#e5e7eb; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0f1117; --card:#181b23; --ink:#e7e9ee; --muted:#9aa1b0; --line:#262a35; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; flex-wrap:wrap; gap:12px; align-items:center; padding:14px 20px; background:var(--card); border-bottom:1px solid var(--line); position:sticky; top:0; z-index:5; }
+  header h1 { margin:0; font-size:20px; color:var(--brand); }
+  nav { display:flex; gap:6px; flex:1; flex-wrap:wrap; }
+  button, .btn { border:1px solid var(--line); background:var(--card); color:var(--ink); padding:7px 12px; border-radius:8px; cursor:pointer; font-size:14px; }
+  button.primary { background:var(--brand); color:#fff; border-color:var(--brand); }
+  button.active { border-color:var(--brand); color:var(--brand); }
+  main { max-width:1000px; margin:0 auto; padding:20px 16px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(210px,1fr)); gap:14px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; }
+  .emoji { font-size:42px; }
+  .price { font-weight:700; }
+  .muted { color:var(--muted); font-size:13px; }
+  input, select { padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--ink); font-size:14px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:14px; }
+  form.stack { display:grid; gap:10px; max-width:380px; }
+  table { width:100%; border-collapse:collapse; } td, th { padding:8px; border-bottom:1px solid var(--line); text-align:left; font-size:14px; }
+  #toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:var(--ink); color:var(--bg); padding:10px 16px; border-radius:8px; opacity:0; transition:opacity .2s; pointer-events:none; }
+  #toast.show { opacity:1; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🛍️ EasyShop</h1>
+  <nav id="nav"></nav>
+  <span id="who" class="muted"></span>
+</header>
+<main id="view"></main>
+<div id="toast"></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+const store = {
+  get token() { return localStorage.getItem('token'); },
+  get user() { try { return JSON.parse(localStorage.getItem('user')); } catch { return null; } },
+  get cart() { try { return JSON.parse(localStorage.getItem('cart')) || {}; } catch { return {}; } },
+  set cart(v) { localStorage.setItem('cart', JSON.stringify(v)); },
+};
+let products = [];
+let page = 'shop';
+
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); setTimeout(() => t.classList.remove('show'), 2200); }
+
+async function api(path, opts = {}) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (store.token) headers.Authorization = 'Bearer ' + store.token;
+  const res = await fetch(path, { ...opts, headers, body: opts.body ? JSON.stringify(opts.body) : undefined });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Request failed (' + res.status + ')');
+  return data;
+}
+
+function renderNav() {
+  const u = store.user;
+  const count = Object.values(store.cart).reduce((a, b) => a + b.qty, 0);
+  const tabs = [['shop', 'Shop'], ['cart', 'Cart (' + count + ')']];
+  if (u) tabs.push(['orders', 'My orders']);
+  if (u && u.role === 'admin') tabs.push(['admin', 'Admin']);
+  $('#nav').innerHTML = tabs.map(([k, l]) => `<button class="${page === k ? 'active' : ''}" data-go="${k}">${l}</button>`).join('');
+  $('#who').innerHTML = u ? `${esc(u.name)} (${esc(u.role)}) <button data-go="logout">Log out</button>` : `<button class="primary" data-go="login">Log in / Sign up</button>`;
+}
+
+document.addEventListener('click', (e) => {
+  const go = e.target.closest('[data-go]');
+  if (go) {
+    if (go.dataset.go === 'logout') { localStorage.removeItem('token'); localStorage.removeItem('user'); page = 'shop'; }
+    else page = go.dataset.go;
+    render();
+  }
+  const add = e.target.closest('[data-add]');
+  if (add) {
+    const p = products.find((x) => x._id === add.dataset.add);
+    const c = store.cart; c[p._id] = { name: p.name, price: p.price, emoji: p.emoji, qty: (c[p._id]?.qty || 0) + 1 };
+    store.cart = c; renderNav(); toast('Added ' + p.name);
+  }
+});
+
+async function viewShop() {
+  $('#view').innerHTML = `<div class="row"><input id="q" placeholder="Search products" />
+    <select id="cat"><option value="">All categories</option><option>Electronics</option><option>Fashion</option><option>Home</option><option>Sports</option></select></div>
+    <div id="list" class="grid"></div>`;
+  const load = async () => {
+    try {
+      products = await api(`/api/products?category=${encodeURIComponent($('#cat').value)}&q=${encodeURIComponent($('#q').value)}`);
+      $('#list').innerHTML = products.map((p) => `<div class="card"><div class="emoji">${esc(p.emoji)}</div><b>${esc(p.name)}</b>
+        <div class="muted">${esc(p.description)}</div><div class="row" style="margin:10px 0 0;justify-content:space-between">
+        <span class="price">$${p.price.toFixed(2)}</span>${p.stock > 0 ? `<button class="primary" data-add="${esc(p._id)}">Add</button>` : '<span class="muted">Out of stock</span>'}</div>
+        <div class="muted">${p.stock} in stock · ${esc(p.category)}</div></div>`).join('') || '<p class="muted">No products found.</p>';
+    } catch (e) { $('#list').innerHTML = `<p>${esc(e.message)}</p>`; }
+  };
+  $('#q').oninput = debounce(load, 250); $('#cat').onchange = load; load();
+}
+const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+
+function viewCart() {
+  const c = store.cart, ids = Object.keys(c);
+  if (!ids.length) { $('#view').innerHTML = '<p class="muted">Your cart is empty.</p>'; return; }
+  const total = ids.reduce((s, id) => s + c[id].price * c[id].qty, 0);
+  $('#view').innerHTML = `<table><tr><th></th><th>Item</th><th>Qty</th><th>Price</th><th></th></tr>${ids.map((id) =>
+    `<tr><td>${esc(c[id].emoji)}</td><td>${esc(c[id].name)}</td><td>${c[id].qty}</td><td>$${(c[id].price * c[id].qty).toFixed(2)}</td><td><button data-rm="${esc(id)}">Remove</button></td></tr>`).join('')}</table>
+    <p><b>Total: $${total.toFixed(2)}</b></p><button class="primary" id="checkout">Place order (mock payment)</button>`;
+  document.querySelectorAll('[data-rm]').forEach((b) => (b.onclick = () => { const x = store.cart; delete x[b.dataset.rm]; store.cart = x; render(); }));
+  $('#checkout').onclick = async () => {
+    if (!store.token) { toast('Please log in first'); page = 'login'; return render(); }
+    try {
+      await api('/api/orders', { method: 'POST', body: { items: ids.map((id) => ({ productId: id, qty: c[id].qty })) } });
+      store.cart = {}; toast('Order placed!'); page = 'orders'; render();
+    } catch (e) { toast(e.message); }
+  };
+}
+
+function viewLogin() {
+  $('#view').innerHTML = `<form class="stack" id="f"><h3>Log in or create an account</h3>
+    <input id="name" placeholder="Name (sign up only)" /><input id="email" type="email" placeholder="Email" required />
+    <input id="pw" type="password" placeholder="Password (min 6)" required />
+    <div class="row"><button class="primary" id="login">Log in</button><button type="button" id="signup">Sign up</button></div></form>`;
+  const go = async (path, body) => {
+    try { const r = await api(path, { method: 'POST', body }); localStorage.setItem('token', r.token); localStorage.setItem('user', JSON.stringify(r.user)); page = 'shop'; render(); }
+    catch (e) { toast(e.message); }
+  };
+  $('#f').onsubmit = (e) => { e.preventDefault(); go('/api/auth/login', { email: $('#email').value, password: $('#pw').value }); };
+  $('#signup').onclick = () => go('/api/auth/register', { name: $('#name').value, email: $('#email').value, password: $('#pw').value });
+}
+
+async function viewOrders() {
+  try {
+    const orders = await api('/api/orders');
+    $('#view').innerHTML = orders.length ? orders.map((o) => `<div class="card" style="margin-bottom:12px"><b>Order ${esc(o._id.slice(-6))}</b> · ${esc(o.status)} · <span class="muted">${new Date(o.createdAt).toLocaleString()}</span>
+      <div>${o.items.map((i) => esc(i.name) + ' × ' + i.qty).join(', ')}</div><b>$${o.total.toFixed(2)}</b></div>`).join('') : '<p class="muted">No orders yet.</p>';
+  } catch (e) { $('#view').innerHTML = `<p>${esc(e.message)}</p>`; }
+}
+
+async function viewAdmin() {
+  $('#view').innerHTML = `<h3>Add product</h3><form class="stack" id="pf"><input id="pn" placeholder="Name" required /><input id="pd" placeholder="Description" />
+    <input id="pp" type="number" step="0.01" placeholder="Price" required /><input id="pc" placeholder="Category" /><input id="ps" type="number" placeholder="Stock" />
+    <input id="pe" placeholder="Emoji" /><button class="primary">Create</button></form><h3>All orders</h3><div id="all"></div>`;
+  $('#pf').onsubmit = async (e) => {
+    e.preventDefault();
+    try { await api('/api/products', { method: 'POST', body: { name: $('#pn').value, description: $('#pd').value, price: +$('#pp').value, category: $('#pc').value || 'General', stock: +$('#ps').value || 0, emoji: $('#pe').value || '🛍️' } }); toast('Product created'); e.target.reset(); }
+    catch (err) { toast(err.message); }
+  };
+  try {
+    const orders = await api('/api/orders?all=1');
+    $('#all').innerHTML = `<table><tr><th>Order</th><th>Customer</th><th>Total</th><th>Date</th></tr>${orders.map((o) => `<tr><td>${esc(o._id.slice(-6))}</td><td>${esc(o.userEmail)}</td><td>$${o.total.toFixed(2)}</td><td>${new Date(o.createdAt).toLocaleString()}</td></tr>`).join('')}</table>`;
+  } catch (e) { $('#all').textContent = e.message; }
+}
+
+function render() {
+  renderNav();
+  ({ shop: viewShop, cart: viewCart, login: viewLogin, orders: viewOrders, admin: viewAdmin }[page] || viewShop)();
+}
+render();
+</script>
+</body>
+</html>

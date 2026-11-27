@@ -1,0 +1,40 @@
+groups:
+  - name: easyshop
+    rules:
+      - alert: ServiceDown
+        expr: up{job=~"auth|products|orders|redis|mongodb"} == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.job }} is down"
+          description: "Prometheus cannot scrape {{ $labels.job }} for more than 1 minute."
+
+      - alert: HighErrorRate
+        expr: |
+          sum by (job) (rate(http_request_duration_seconds_count{status_code=~"5.."}[5m]))
+            / sum by (job) (rate(http_request_duration_seconds_count[5m])) > 0.05
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.job }} 5xx error rate above 5%"
+
+      - alert: HighLatencyP95
+        expr: histogram_quantile(0.95, sum by (job, le) (rate(http_request_duration_seconds_bucket[5m]))) > 1
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.job }} p95 latency above 1s"
+
+      - alert: HighMemoryUsage
+        expr: process_resident_memory_bytes{job=~"auth|products|orders"} > 400 * 1024 * 1024
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.job }} using more than 400MB RAM"
+
+      - alert: OrderFailuresSpike
+        expr: sum(rate(orders_failed_total[5m])) > 0.2
+        for: 3m
+        labels: { severity: warning }
+        annotations:
+          summary: "Orders are failing at a high rate (stock or service errors)"

@@ -1,0 +1,57 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: products, namespace: easyshop, labels: { app: products } }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: products } }
+  strategy: { type: RollingUpdate, rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } }
+  template:
+    metadata: { labels: { app: products } }
+    spec:
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector: { matchLabels: { app: products } }
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: products
+          image: sachin24284/easyshop-products:1.0
+          imagePullPolicy: IfNotPresent
+          ports: [{ containerPort: 4002 }]
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } }
+          env:
+            - name: MONGO_USER
+              valueFrom: { secretKeyRef: { name: easyshop-secrets, key: MONGO_USER } }
+            - name: MONGO_PASSWORD
+              valueFrom: { secretKeyRef: { name: easyshop-secrets, key: MONGO_PASSWORD } }
+            - name: REDIS_PASSWORD
+              valueFrom: { secretKeyRef: { name: easyshop-secrets, key: REDIS_PASSWORD } }
+            - name: JWT_SECRET
+              valueFrom: { secretKeyRef: { name: easyshop-secrets, key: JWT_SECRET } }
+            - name: INTERNAL_TOKEN
+              valueFrom: { secretKeyRef: { name: easyshop-secrets, key: INTERNAL_TOKEN } }
+            - { name: PORT, value: "4002" }
+            - { name: MONGO_URI, value: "mongodb://$(MONGO_USER):$(MONGO_PASSWORD)@mongo:27017/easyshop_products?authSource=admin" }
+            - { name: REDIS_URL, value: "redis://:$(REDIS_PASSWORD)@redis:6379" }
+          readinessProbe: { httpGet: { path: /health, port: 4002 }, initialDelaySeconds: 5, periodSeconds: 10 }
+          livenessProbe: { httpGet: { path: /health, port: 4002 }, initialDelaySeconds: 20, periodSeconds: 20, failureThreshold: 5 }
+          lifecycle: { preStop: { exec: { command: ["sleep", "5"] } } }
+          resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { cpu: 500m, memory: 384Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: products, namespace: easyshop, labels: { app: products } }
+spec:
+  selector: { app: products }
+  ports: [{ port: 4002, targetPort: 4002 }]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: { name: products, namespace: easyshop }
+spec:
+  minAvailable: 1
+  selector: { matchLabels: { app: products } }

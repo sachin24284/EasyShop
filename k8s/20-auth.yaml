@@ -1,0 +1,55 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: auth, namespace: easyshop, labels: { app: auth } }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: auth } }
+  strategy: { type: RollingUpdate, rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } }
+  template:
+    metadata: { labels: { app: auth } }
+    spec:
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector: { matchLabels: { app: auth } }
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: auth
+          image: sachin24284/easyshop-auth:1.0
+          imagePullPolicy: IfNotPresent
+          ports: [{ containerPort: 4001 }]
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } }
+          env:
+            - name: MONGO_USER
+              valueFrom: { secretKeyRef: { name: easyshop-secrets, key: MONGO_USER } }
+            - name: MONGO_PASSWORD
+              valueFrom: { secretKeyRef: { name: easyshop-secrets, key: MONGO_PASSWORD } }
+            - name: JWT_SECRET
+              valueFrom: { secretKeyRef: { name: easyshop-secrets, key: JWT_SECRET } }
+            - name: INTERNAL_TOKEN
+              valueFrom: { secretKeyRef: { name: easyshop-secrets, key: INTERNAL_TOKEN } }
+            - { name: PORT, value: "4001" }
+            - { name: MONGO_URI, value: "mongodb://$(MONGO_USER):$(MONGO_PASSWORD)@mongo:27017/easyshop_auth?authSource=admin" }
+            - { name: ADMIN_EMAIL, value: "admin@easyshop.com" }
+          readinessProbe: { httpGet: { path: /health, port: 4001 }, initialDelaySeconds: 5, periodSeconds: 10 }
+          livenessProbe: { httpGet: { path: /health, port: 4001 }, initialDelaySeconds: 20, periodSeconds: 20, failureThreshold: 5 }
+          lifecycle: { preStop: { exec: { command: ["sleep", "5"] } } }
+          resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { cpu: 500m, memory: 384Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: auth, namespace: easyshop, labels: { app: auth } }
+spec:
+  selector: { app: auth }
+  ports: [{ port: 4001, targetPort: 4001 }]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: { name: auth, namespace: easyshop }
+spec:
+  minAvailable: 1
+  selector: { matchLabels: { app: auth } }

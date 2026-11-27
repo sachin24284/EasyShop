@@ -1,0 +1,59 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: frontend, namespace: easyshop, labels: { app: frontend } }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: frontend } }
+  template:
+    metadata: { labels: { app: frontend } }
+    spec:
+      securityContext: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector: { matchLabels: { app: frontend } }
+      containers:
+        - name: frontend
+          image: sachin24284/easyshop-frontend:1.0
+          imagePullPolicy: IfNotPresent
+          ports: [{ containerPort: 8080 }]
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } }
+          readinessProbe: { httpGet: { path: /nginx-health, port: 8080 }, periodSeconds: 10 }
+          livenessProbe: { httpGet: { path: /nginx-health, port: 8080 }, initialDelaySeconds: 10, periodSeconds: 20 }
+          resources: { requests: { cpu: 50m, memory: 32Mi }, limits: { memory: 128Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: frontend, namespace: easyshop }
+spec:
+  type: NodePort
+  selector: { app: frontend }
+  ports: [{ port: 80, targetPort: 8080, nodePort: 30080 }]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: { name: frontend, namespace: easyshop }
+spec:
+  minAvailable: 1
+  selector: { matchLabels: { app: frontend } }
+---
+# Optional: needs an ingress controller (kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/main/deploy/static/provider/cloud/deploy.yaml)
+# Then add "127.0.0.1 easyshop.local" to your hosts file and open http://easyshop.local
+# For HTTPS in real clusters add cert-manager and a tls: section.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: easyshop
+  namespace: easyshop
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "1m"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: easyshop.local
+      http:
+        paths:
+          - { path: /, pathType: Prefix, backend: { service: { name: frontend, port: { number: 80 } } } }

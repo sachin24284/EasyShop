@@ -1,0 +1,104 @@
+name: easyshop
+
+x-service-env: &service-env
+  JWT_SECRET: ${JWT_SECRET:-dev-secret-change-me}
+  INTERNAL_TOKEN: ${INTERNAL_TOKEN:-internal-dev-token}
+
+
+services:
+  # ---------------- Data layer (password protected) ----------------
+  mongo:
+    image: mongo:7
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_USER:-easyshop}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:-easyshopMongoDev1}
+    volumes: [mongo-data:/data/db]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--requirepass", "${REDIS_PASSWORD:-easyshopRedisDev1}", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+
+  # ---------------- Application services ----------------
+  auth:
+    build: ./services/auth
+    environment:
+      <<: *service-env
+      MONGO_URI: mongodb://${MONGO_USER:-easyshop}:${MONGO_PASSWORD:-easyshopMongoDev1}@mongo:27017/easyshop_auth?authSource=admin
+      ADMIN_EMAIL: admin@easyshop.com
+    depends_on: { mongo: { condition: service_healthy } }
+    restart: unless-stopped
+
+  products:
+    build: ./services/products
+    environment:
+      <<: *service-env
+      MONGO_URI: mongodb://${MONGO_USER:-easyshop}:${MONGO_PASSWORD:-easyshopMongoDev1}@mongo:27017/easyshop_products?authSource=admin
+      REDIS_URL: redis://:${REDIS_PASSWORD:-easyshopRedisDev1}@redis:6379
+    depends_on: { mongo: { condition: service_healthy }, redis: { condition: service_started } }
+    restart: unless-stopped
+
+  orders:
+    build: ./services/orders
+    environment:
+      <<: *service-env
+      MONGO_URI: mongodb://${MONGO_USER:-easyshop}:${MONGO_PASSWORD:-easyshopMongoDev1}@mongo:27017/easyshop_orders?authSource=admin
+      PRODUCTS_URL: http://products:4002
+    depends_on: { mongo: { condition: service_healthy }, products: { condition: service_started } }
+    restart: unless-stopped
+
+  frontend:
+    build: ./frontend
+    ports: ["8080:8080"]
+    depends_on: [auth, products, orders]
+    restart: unless-stopped
+
+  # ---------------- Monitoring ----------------
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    ports: ["9090:9090"]
+    volumes:
+      - ./monitoring/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    ports: ["9093:9093"]
+    volumes: ["./monitoring/alertmanager:/etc/alertmanager:ro"]
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml"]
+
+  grafana:
+    image: grafana/grafana:11.1.0
+    ports: ["3000:3000"]
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+    volumes:
+      - ./monitoring/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./monitoring/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on: [prometheus]
+
+  redis-exporter:
+    image: oliver006/redis_exporter:v1.62.0
+    environment:
+      REDIS_ADDR: "redis://redis:6379"
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-easyshopRedisDev1}
+
+  mongo-exporter:
+    image: percona/mongodb_exporter:0.40.0
+    command: ["--mongodb.uri=mongodb://${MONGO_USER:-easyshop}:${MONGO_PASSWORD:-easyshopMongoDev1}@mongo:27017/admin", "--compatible-mode", "--collect-all"]
+    depends_on: { mongo: { condition: service_healthy } }
+
+volumes:
+  mongo-data:
+  prometheus-data:
+  grafana-data:
