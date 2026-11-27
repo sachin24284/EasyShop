@@ -1,192 +1,275 @@
-# DevSecOps & GitOps Project
+<!--
+  Before publishing, fill in the parts this README could not know from the pipeline diagram:
+  - <your-org>/<your-repo>, <dockerhub-user>, <image>, <app-name>, <jenkins-host>
+  - the paths of your Jenkinsfiles, Prometheus alert rules and Grafana dashboard
+  - the list of microservices
+  - the alert recipient address
+  Search for "<" to find every placeholder.
+-->
 
-**EasyShop**: a microservices e-commerce platform delivered through a complete DevSecOps + GitOps pipeline on Kubernetes, with monitoring, alerting and production-style hardening. Everything runs on your laptop (Docker Desktop). AWS is optional.
+# EasyShop: DevSecOps & GitOps Pipeline
 
-> GitHub repo name: `EasyShop` | Docker Hub images: `sachin24284/easyshop-*` | Kubernetes namespace: `easyshop`
+EasyShop is an e-commerce application built as microservices. This repository's pipeline takes every code change from a developer's laptop to a running, monitored Kubernetes deployment without manual steps, and it refuses to ship code that fails its tests or security checks.
 
-## Delivery flow
+> Code → Build → Scan → Deploy → Monitor → Alert
 
-![EasyShop DevSecOps and GitOps pipeline](docs/images/devsecops-flow.png)
+<p align="center">
+  <img src="./easyshop-pipeline.svg" width="100%"
+       alt="Animated walkthrough of the EasyShop pipeline: a developer pushes to GitHub, the Jenkins CI job tests, scans and builds an image, the Jenkins CD job updates the Kubernetes manifests, Argo CD deploys them, and Prometheus, Grafana and Alertmanager watch the services and send email alerts.">
+</p>
 
-The CI job also runs Jest unit tests. A successful CI build triggers the CD job, which updates the image tag in `k8s/` and pushes the change to GitHub for ArgoCD to deploy.
+<p align="center"><sub>Follow the glowing dot from git push to alert email. The animation shows the order of the steps. It is an illustration, not a live status feed.</sub></p>
 
-| Diagram step | Where it lives |
-|---|---|
-| Jenkins CI job | `Jenkinsfile` |
-| OWASP, SonarQube, Trivy | stages in `Jenkinsfile`, `sonar-project.properties` |
-| Docker build and push | stages in `Jenkinsfile` |
-| Trigger Jenkins CD job | `post { success }` in `Jenkinsfile` |
-| Jenkins CD job (update image version) | `GitOps/Jenkinsfile` |
-| ArgoCD pull and deploy | `argocd/application.yaml` |
-| Kubernetes | `k8s/` |
-| Prometheus, Grafana | `monitoring/`, `k8s/30-monitoring.yaml` |
-| Email notification | Jenkins `mail` step + Alertmanager email |
+<details>
+<summary>Text version of the diagram</summary>
 
-## Application architecture
+```mermaid
+flowchart TD
+    dev(["Developer"]) -->|push code| gh["GitHub repository"]
+    gh -->|webhook trigger| CI
 
-```
-Browser ─► frontend (unprivileged nginx gateway + UI, security headers)
-              ├─► auth :4001      register, login, JWT
-              ├─► products :4002  catalog, search, Redis cache, atomic stock reservation
-              └─► orders :4003    checkout, calls products (3s timeout), rollback on failure, mock payment
-auth/products/orders ─► MongoDB (password)      products ─► Redis (password, LRU cache)
-```
+    subgraph CI["Jenkins CI job: build, test, security, build image"]
+        direction LR
+        ci1["Pull code"] --> ci2["Unit tests (Jest)"] --> ci3["OWASP Dependency-Check"] --> ci4["SonarQube analysis and quality gate"] --> ci5["Trivy filesystem scan"] --> ci6["Docker build, then Trivy image scan"] --> ci7["Push image to Docker Hub"]
+    end
 
-Orders take prices from the server, never from the browser. The internal stock endpoint is blocked at the gateway and needs an internal token.
+    CI -->|successful CI triggers CD| CD
 
-## Production-style hardening included
+    subgraph CD["Jenkins CD job: update manifests, deploy"]
+        direction LR
+        cd1["Jenkins CD job"] --> cd2["Update image tag in k8s/"] --> cd3["Push manifests to GitHub"] -->|pull changes| cd4["Argo CD sync"] -->|deploy| cd5["Kubernetes (easyshop namespace)"]
+    end
 
-| Area | What is done |
-|---|---|
-| API security | Helmet security headers, request body size limit, rate limiting (stricter on login/register), `x-powered-by` removed |
-| Authentication | bcrypt password hashing, JWT with expiry, admin-only product management, internal-token-protected stock endpoint |
-| Data layer | MongoDB and Redis require passwords, Redis capped at 128 MB with LRU eviction |
-| Backups | Nightly `mongodump` CronJob (02:00) to its own volume, 7-day retention |
-| Reliability | 2 replicas per service, zero-downtime rolling updates, readiness and liveness probes, graceful shutdown, PodDisruptionBudgets, anti-affinity across nodes, HPA (optional), 3 s timeout on service-to-service calls |
-| Container security | Non-root users, read-only root filesystem, all capabilities dropped, no privilege escalation, seccomp, unprivileged nginx, multi-stage images with a health check |
-| Network | NetworkPolicies: default deny; only the gateway, orders and Prometheus can reach the APIs; only services can reach MongoDB; only products can reach Redis |
-| Testing | Jest + Supertest tests in CI (auth, products, orders) |
-| Supply chain | OWASP Dependency-Check, SonarQube quality gate, Trivy file and image scans, Dependabot weekly updates |
-| Observability | Prometheus metrics from every service, Redis and MongoDB exporters, Grafana dashboard, 5 alert rules, email alerts |
-| GitOps | ArgoCD auto-sync with self-heal and prune, monitoring config stored in Git |
+    CD -->|services expose metrics| MON
 
-Still to add for a real company (not needed for a portfolio demo): real secret management (Sealed Secrets or AWS Secrets Manager), TLS with cert-manager, a MongoDB replica set, centralised logs (Loki), distributed tracing, a staging environment and a real payment provider.
-
-## Monitoring
-
-- Prometheus scrapes the 3 services plus Redis and MongoDB exporters.
-- Grafana auto-loads the *EasyShop Overview* dashboard: up/down, request rate, p95 latency, 5xx rate, orders, revenue, cache hit ratio, CPU, memory, event loop lag.
-- Alert rules: ServiceDown, HighErrorRate, HighLatencyP95, HighMemoryUsage, OrderFailuresSpike. Alertmanager emails `sachinbarkade01@gmail.com` (set the Gmail App Password in `monitoring/alertmanager/alertmanager.yml`, then run `node scripts/gen-configmaps.js`; do not commit the real password).
-
----
-
-## Setup guide (do these in order)
-
-### 0. Put the project on GitHub
-
-Create an **empty public repo** named `EasyShop` under `sachin24284` (ArgoCD needs to read it; keep it public or add repo credentials in ArgoCD), then:
-
-```powershell
-cd C:\Users\Sachin.Barkade\Downloads\EasyShop
-git init
-git add .
-git commit -m "Initial commit"
-git branch -M main
-git remote add origin https://github.com/sachin24284/EasyShop.git
-git push -u origin main
+    subgraph MON["Monitoring, alerting and observability"]
+        direction LR
+        m1["Kubernetes services"] --> m2["Prometheus"] --> m3["Grafana"] --> m4["Alertmanager"] --> m5["Email alerts"]
+    end
 ```
 
+</details>
 
-### 1. Quick run with Docker Compose (no Kubernetes, no CI)
+## Contents
 
-```powershell
-docker compose up -d --build
-```
+- [The short version](#the-short-version)
+- [How the pipeline works](#how-the-pipeline-works)
+- [What can stop a release](#what-can-stop-a-release)
+- [Why GitOps](#why-gitops)
+- [Alerts and what they mean](#alerts-and-what-they-mean)
+- [Tools used](#tools-used)
+- [Setting it up](#setting-it-up)
+- [Checking each stage by hand](#checking-each-stage-by-hand)
+- [When something fails](#when-something-fails)
+- [Repository map](#repository-map)
+- [Glossary](#glossary)
 
-Shop http://localhost:8080 | Grafana http://localhost:3000 (admin/admin) | Prometheus http://localhost:9090 | Alertmanager http://localhost:9093
+## The short version
 
-Sign up as `admin@easyshop.com` to get the admin role. Stop with `docker compose down`.
+If you read nothing else, read this.
 
-### 2. Run on Docker Desktop Kubernetes (no CI, no ArgoCD)
+1. **A developer pushes code to GitHub.** GitHub tells Jenkins straight away through a webhook.
+2. **Jenkins checks the code.** It runs the unit tests, scans the code and its dependencies for security problems, builds a Docker image, scans that image too, and pushes it to Docker Hub. This is the CI job.
+3. **Jenkins records the new version in Git.** A second job, the CD job, writes the new image tag into the Kubernetes manifests in `k8s/` and pushes that change to GitHub.
+4. **Argo CD deploys it.** Argo CD watches the repository, sees the manifests changed, and updates the `easyshop` namespace in Kubernetes to match.
+5. **The running system is watched.** Prometheus collects metrics, Grafana shows them on the EasyShop Overview dashboard, and Alertmanager emails the team when something goes wrong.
 
-Enable Kubernetes in Docker Desktop, then:
+Nobody deploys by hand, and nothing reaches the cluster without passing the checks.
 
-```powershell
-.\deploy.ps1
-```
+## How the pipeline works
 
-Shop http://localhost:30080 | Grafana http://localhost:30300 | Prometheus http://localhost:30090 | Alertmanager http://localhost:30093
+The step numbers below match the numbers in the diagram.
 
-### 3. Full pipeline: Jenkins + SonarQube + ArgoCD
+### Source
 
-First delete the quick-run deployment so ArgoCD can own it: `kubectl delete namespace easyshop`.
+| # | Step | What happens |
+|---|------|--------------|
+| 1 | Developer | Writes a change and pushes it. |
+| 2 | GitHub | Stores the source code. A webhook notifies Jenkins about the push. |
 
-**a) Start Jenkins and SonarQube**
+### Jenkins CI job: build, test, security, build image
 
-```powershell
-.\cicd\bootstrap.ps1        # first run creates cicd\.env and stops
-```
+| # | Stage | Tool | What it does |
+|---|-------|------|--------------|
+| 3 | Start | Jenkins | Pulls the code and starts the pipeline. |
+| 4 | Unit tests | Jest | Runs the tests to verify code quality. |
+| 5 | Dependency scan | OWASP Dependency-Check | Looks for third-party libraries with known vulnerabilities. |
+| 6 | Code analysis | SonarQube | Analyses the code and enforces the quality gate. |
+| 7 | Filesystem scan | Trivy | Scans the source code and filesystem for vulnerabilities. |
+| 8 | Build and image scan | Docker, Trivy | Builds the Docker image, then scans it. The build fails on a fixable CRITICAL vulnerability. |
+| 9 | Publish | Docker Hub | Pushes the image that passed every check. |
 
-Edit `cicd\.env` and fill in:
-- `DOCKERHUB_TOKEN` (Docker Hub > Account settings > Personal access tokens, read/write)
-- `GITHUB_PAT` (GitHub > Settings > Developer settings > token with `repo` scope)
-- `GMAIL_APP_PASSWORD` (Google Account > Security > App passwords)
+### Jenkins CD job: update manifests, deploy
 
-Run it again:
+| # | Step | Tool | What it does |
+|---|------|------|--------------|
+| 10 | Start | Jenkins | Runs only after a successful CI job. |
+| 11 | Update image tag | `k8s/` manifests | Writes the new image tag into the Kubernetes manifests. |
+| 12 | Commit | GitHub | Pushes the updated manifests. |
+| 13 | Sync | Argo CD | Detects the change and syncs it automatically. |
+| 14 | Deploy | Kubernetes | Runs the microservices in the `easyshop` namespace. |
 
-```powershell
-.\cicd\bootstrap.ps1
-```
+### Monitoring, alerting and observability
 
-This starts SonarQube, creates a token for Jenkins, then builds and starts Jenkins with credentials, email and both jobs preconfigured.
+| # | Step | Tool | What it does |
+|---|------|------|--------------|
+| 15 | Metrics source | Kubernetes services | Every service exposes application metrics. |
+| 16 | Collection | Prometheus | Scrapes metrics from the services, Redis and MongoDB. |
+| 17 | Dashboards | Grafana | Shows the metrics on the EasyShop Overview dashboard. |
+| 18 | Alert handling | Alertmanager | Groups and routes the alerts that fire. |
+| 19 | Notification | Gmail | Delivers alert emails to the team. |
 
-- Jenkins: http://localhost:8081 (admin / `JENKINS_ADMIN_PASSWORD`)
-- SonarQube: http://localhost:9000 (admin / admin, change the password when asked)
+## What can stop a release
 
-The first image build downloads Trivy, OWASP Dependency-Check and SonarScanner, so allow several minutes. The first OWASP scan downloads the vulnerability database, which is slow without `NVD_API_KEY`.
+Security is part of the pipeline, not a review that happens afterwards. That is the "Sec" in DevSecOps.
 
-**b) Install ArgoCD and connect it to the repo**
+| Check | Stops the pipeline when |
+|-------|-------------------------|
+| Unit tests (Jest) | A test fails. |
+| SonarQube quality gate | The code does not meet the quality gate. |
+| Trivy image scan | The image contains a CRITICAL vulnerability that has a fix available. |
 
-```powershell
-kubectl create namespace argocd
-kubectl apply -n argocd --server-side -f https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
-kubectl apply -f argocd/application.yaml
-```
+OWASP Dependency-Check and the Trivy filesystem scan also run on every build. Whether their findings fail the build depends on the thresholds set in the Jenkinsfile.
 
-Open the ArgoCD UI:
+If CI fails, the CD job never starts, so the version already running in Kubernetes stays untouched.
 
-```powershell
-kubectl port-forward svc/argocd-server -n argocd 8443:443
-```
+The deployed workloads are hardened as well:
 
-Go to https://localhost:8443, user `admin`, password:
+- Containers run as non-root users.
+- NetworkPolicies restrict which services may talk to each other.
+- Backups are in place.
 
-```powershell
-kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath="{.data.password}" | ForEach-Object { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($_)) }
-```
+## Why GitOps
 
-**c) Run the pipeline**
+Jenkins does not deploy to the cluster itself. It only changes files in Git, and Argo CD makes the cluster match those files. That gives the project four things:
 
-In Jenkins, open **EasyShop-CI** and click **Build Now** (it also polls GitHub every 2 minutes). Flow: tests, OWASP, SonarQube, Trivy, Docker build and push, then **EasyShop-CD** starts automatically, commits the new image tag (with `[skip ci]`) and ArgoCD syncs it to Kubernetes. You get an email at `sachinbarkade01@gmail.com` on failure from CI and on success or failure from CD. Then open http://localhost:30080.
+- **Git is the single source of truth.** What is in `k8s/` is what runs.
+- **Every deployment is a commit.** You can see who changed what, and when.
+- **Rollback is a `git revert`.** Argo CD syncs the previous version back.
+- **Drift gets noticed.** If the cluster stops matching Git, Argo CD reports the application as out of sync.
 
-### Useful checks
+## Alerts and what they mean
 
-```powershell
+Alertmanager sends these alerts by email. The exact thresholds are defined in the Prometheus alert rules.
+
+| Alert | In plain words | Where to look first |
+|-------|----------------|---------------------|
+| `ServiceDown` | A service has stopped responding. | Pod status in the `easyshop` namespace. |
+| `HighErrorRate` | Too many requests are failing. | The most recent deployment and the service logs. |
+| `HighLatency` | Responses are slower than they should be. | Latency panels in Grafana, then Redis and MongoDB. |
+| `HighMemory` | A service is using too much memory. | Memory panels in Grafana and the pod's resource limits. |
+| `OrderFailures` | Customers' orders are failing. | Logs of the service that handles orders, and its database connection. |
+
+## Tools used
+
+| Area | Tool | Role |
+|------|------|------|
+| Source control | GitHub | Holds the application code and the Kubernetes manifests. |
+| CI/CD | Jenkins | Runs the CI job and the CD job. |
+| Testing | Jest | Unit tests. |
+| Dependency security | OWASP Dependency-Check | Finds vulnerable libraries. |
+| Code quality | SonarQube | Static analysis and quality gate. |
+| Vulnerability scanning | Trivy | Scans the filesystem and the container image. |
+| Containers | Docker, Docker Hub | Builds and stores the images. |
+| GitOps | Argo CD | Syncs the manifests in Git to the cluster. |
+| Runtime | Kubernetes | Runs the microservices. |
+| Data | MongoDB, Redis | Used by the services and monitored by Prometheus. |
+| Metrics | Prometheus | Collects metrics and evaluates alert rules. |
+| Dashboards | Grafana | Visualises the metrics. |
+| Alerting | Alertmanager, Gmail | Routes alerts and emails them. |
+
+## Setting it up
+
+You need:
+
+- A Kubernetes cluster and `kubectl` access to it
+- Jenkins, with Docker available to its build agent
+- A SonarQube server
+- A Docker Hub account
+- Argo CD installed in the cluster
+- Prometheus, Grafana and Alertmanager installed in the cluster
+- A Gmail account with an app password for sending alert emails
+
+Then, in order:
+
+1. **Get the code.**
+
+   ```bash
+   git clone https://github.com/<your-org>/<your-repo>.git
+   cd <your-repo>
+   ```
+
+2. **Give Jenkins its credentials.** It needs access to GitHub (to push the manifest update), Docker Hub (to push images) and SonarQube (a token for analysis).
+3. **Create the two Jenkins jobs.** One pipeline job for CI and one for CD. The CI job triggers the CD job when it succeeds.
+4. **Add the GitHub webhook.** Point it at `https://<jenkins-host>/github-webhook/` so each push starts the CI job.
+5. **Create the Argo CD application.** Source: this repository, path `k8s/`. Destination: the `easyshop` namespace. Turn on automated sync.
+6. **Wire up monitoring.** Make sure Prometheus scrapes the services, Redis and MongoDB. Import the EasyShop Overview dashboard into Grafana. Configure Alertmanager's email receiver with the address that should get the alerts.
+7. **Push a commit** and watch it travel through the pipeline.
+
+## Checking each stage by hand
+
+These commands mirror what the pipeline does, which helps when you are learning the project or reproducing a failure. The Jenkinsfile is the authority on the exact options used.
+
+```bash
+# 4. Unit tests
+npm test
+
+# 5. Dependency scan (the command is dependency-check.sh if you use the release zip)
+dependency-check --project easyshop --scan .
+
+# 7. Filesystem scan
+trivy fs .
+
+# 8. Build the image, then fail on fixable CRITICAL vulnerabilities
+docker build -t <dockerhub-user>/<image>:<tag> .
+trivy image --severity CRITICAL --ignore-unfixed --exit-code 1 <dockerhub-user>/<image>:<tag>
+
+# 13. Has Argo CD synced the application?
+argocd app get <app-name>
+
+# 14. Are the microservices running?
 kubectl get pods -n easyshop
-kubectl get cronjob -n easyshop                       # nightly Mongo backup
-kubectl create job --from=cronjob/mongo-backup backup-now -n easyshop   # run a backup now
 ```
 
-Run the unit tests locally: `cd services\auth; npm install; npm test`.
+## When something fails
 
----
+| Symptom | Likely cause | What to do |
+|---------|--------------|------------|
+| A push does not start the CI job | The webhook is not reaching Jenkins. | Check the webhook's recent deliveries in the GitHub repository settings. |
+| CI fails at unit tests | A test is broken. | Run `npm test` locally and fix it. |
+| CI fails at the quality gate | SonarQube found issues above the allowed limit. | Open the project in SonarQube and fix what the gate lists. |
+| CI waits forever at the quality gate | Jenkins never hears the result. | Check the webhook from SonarQube back to Jenkins. |
+| CI fails at the image scan | The image has a fixable CRITICAL vulnerability. | Update the base image or the affected package, then rebuild. |
+| The image is pushed but nothing deploys | The CD job did not run, or the manifest commit failed. | Look at the CD job log in Jenkins and the latest commits under `k8s/`. |
+| Argo CD shows OutOfSync or Degraded | The manifests are invalid, or the pods cannot start. | Run `argocd app get <app-name>`, then `kubectl describe pod <pod> -n easyshop`. |
+| No alert emails arrive | Alertmanager cannot send mail. | Check the Alertmanager logs and the Gmail app password. |
 
-## Troubleshooting
+## Repository map
 
-- **SonarQube will not start on Docker Desktop**: run `wsl -d docker-desktop sysctl -w vm.max_map_count=262144`, then start it again.
-- **Pods in `ImagePullBackOff` under ArgoCD**: the CI job has to push the images to Docker Hub first (`sachin24284/easyshop-*`), or run `.\deploy.ps1` once to build `:1.0` locally.
-- **ArgoCD cannot read the repo**: make the GitHub repo public or add credentials under ArgoCD Settings > Repositories.
-- **HPA shows `<unknown>`**: install metrics-server, then remove the `exclude` line from `argocd/application.yaml`.
-- **Changed anything in `monitoring/`**: run `node scripts/gen-configmaps.js` and commit the regenerated `k8s/05-monitoring-configmaps.yaml`.
-- **Changed service settings in `k8s/gen-apps.js`**: run `node k8s/gen-apps.js` and commit the regenerated `k8s/20-22` files.
-- **Trivy fails the build**: a fixable CRITICAL vulnerability was found in an image; update the base image or dependency.
+<!-- Extend this with the real layout: service folders, Jenkinsfiles, monitoring config. -->
 
-## Project layout
-
-```
-services/{auth,products,orders}   Node.js microservices, Dockerfile + Jest tests each
-frontend/                         UI + unprivileged nginx gateway
-monitoring/                       Prometheus, Alertmanager, Grafana (source of truth)
-k8s/                              Kubernetes manifests (ArgoCD deploys this folder)
-argocd/application.yaml           GitOps application
-cicd/                             Local Jenkins (configured as code) + SonarQube
-Jenkinsfile                       CI pipeline
-GitOps/Jenkinsfile                CD pipeline
-scripts/gen-configmaps.js         builds k8s/05-monitoring-configmaps.yaml
-.github/dependabot.yml            weekly dependency updates
-docker-compose.yml  deploy.ps1
+```text
+.
+├── k8s/                     Kubernetes manifests that Argo CD deploys. The CD job updates the image tag here.
+├── easyshop-pipeline.svg    The animated pipeline diagram at the top of this page.
+└── README.md
 ```
 
-## Later (optional)
+## Glossary
 
-AWS: the same `k8s/` manifests run on k3s on one small EC2 instance, or on EKS, with no changes except image names and replacing NodePorts with an Ingress. Ideas to extend: Stripe test payments, TLS with cert-manager, Loki logs, OpenTelemetry tracing, k6 load tests.
+| Term | Meaning |
+|------|---------|
+| CI (continuous integration) | Automatically testing and building every code change. |
+| CD (continuous delivery) | Automatically releasing a change that passed CI. |
+| DevSecOps | Building security checks into the delivery pipeline instead of adding them at the end. |
+| GitOps | Describing the desired state of the system in Git and letting a tool keep the cluster in line with it. |
+| Webhook | An automatic message one system sends another when something happens, such as a push. |
+| Quality gate | A set of conditions the code must meet. If it does not, the pipeline stops. |
+| Docker image | A packaged, runnable copy of a service with everything it needs. |
+| Image tag | The version label of an image. |
+| Registry | The place images are stored. Here, Docker Hub. |
+| Manifest | A YAML file that tells Kubernetes what to run. |
+| Namespace | A named area inside a Kubernetes cluster. EasyShop runs in `easyshop`. |
+| Microservice | One small service that does one job. Several of them make up the application. |
+| Scrape | Prometheus collecting metrics from a service at regular intervals. |
+| CVE | A publicly listed security vulnerability. |
