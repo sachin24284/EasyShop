@@ -6,17 +6,9 @@
 
 ## Delivery flow
 
-```
-Developer ─push─► GitHub ─pull─► Jenkins CI job
-                                   ├─ unit tests (Jest)
-                                   ├─ OWASP Dependency-Check
-                                   ├─ SonarQube analysis + quality gate
-                                   ├─ Trivy filesystem scan
-                                   ├─ Docker build ─► Trivy image scan (fails on fixable CRITICAL) ─► push to Docker Hub
-                                   └─ triggers ─► Jenkins CD job
-                                                    └─ updates image tag in k8s/ and pushes to GitHub
-GitHub ─pull─► ArgoCD ─deploy─► Kubernetes ─► Prometheus + Grafana ─► Alertmanager ─► Gmail
-```
+![EasyShop DevSecOps and GitOps delivery flow](docs/images/easyshop-delivery-flow.png)
+
+The CI job also runs Jest unit tests. A successful CI build triggers the CD job, which updates the image tag in `k8s/` and pushes the change to GitHub for ArgoCD to deploy.
 
 | Diagram step | Where it lives |
 |---|---|
